@@ -21,6 +21,7 @@ copyright: Damian Franco Alvarez, 2026
 license: MIT
 github: damianfral/hq
 tested-with:
+  - 'GHC == 9.8.4'
   - 'GHC == 9.10.3'
 
 extra-source-files:
@@ -44,8 +45,6 @@ ghc-options:
   - -O2
   - -fshow-warning-groups
   - -Weverything
-  - -Wno-all-missed-specialisations
-  - -Wno-missed-specialisations
   - -Wno-missing-deriving-strategies
   - -Wno-missing-export-lists
   - -Wno-missing-import-lists
@@ -65,10 +64,16 @@ ghc-options:
   - -fmax-worker-args=32
   - -fexpose-all-unfoldings
   - -fspecialise-aggressively
-  - -fdo-clever-arg-eta-expansion
   - -Wno-unused-packages # sydtest-discover gets marked as unused
 
 when:
+  # GHC 9.10-only flags: GHC rejects unknown -f flags outright, so these
+  # must not be passed to 9.8 (Hackage's default compiler).
+  - condition: impl(ghc >= 9.10)
+    ghc-options:
+      - -fdo-clever-arg-eta-expansion
+      - -Wno-all-missed-specialisations
+      - -Wno-missed-specialisations
   - condition: flag(dev)
     ghc-options:
       - -Werror
@@ -76,9 +81,9 @@ when:
 library:
   source-dirs: ./src/
   dependencies:
-    - base >= 4.20.2 && < 4.21
+    - base >= 4.19 && < 4.23
     - aeson >= 2.2.4 && < 2.3
-    - bytestring >= 0.12.2 && < 0.13
+    - bytestring >= 0.11 && < 0.13
     - file-embed >= 0.0.16 && < 0.1
     - megaparsec >= 9.7 && < 9.8
     - optparse-applicative >= 0.18.1 && < 0.19
@@ -86,7 +91,7 @@ library:
     - relude >= 1.2.2 && < 1.3
     - scientific >= 0.3.8 && < 0.4
     - streaming >= 0.2.4 && < 0.3
-    - text >= 2.1.3 && < 2.2
+    - text >= 2.0 && < 2.2
     - vector >= 0.13.2 && < 0.14
 
 executables:
@@ -98,7 +103,7 @@ executables:
       - -threaded
       - -with-rtsopts=-qg
     dependencies:
-      - base >= 4.20.2 && < 4.21
+      - base >= 4.19 && < 4.23
       - hq-json
       - relude >= 1.2.2 && < 1.3
 
@@ -112,7 +117,7 @@ tests:
       - -with-rtsopts=-N
     dependencies:
       - aeson >= 2.2.4 && < 2.3
-      - base >= 4.20.2 && < 4.21
+      - base >= 4.19 && < 4.23
       - hq-json
       - optparse-applicative >= 0.18.1 && < 0.19
       - relude >= 1.2.2 && < 1.3

@@ -89,6 +89,32 @@
                 (self.callCabal2nix "hq-json" filteredSrc {});
             });
         });
+        # hq built with GHC 9.8.4 (base 4.19), the compiler Hackage uses.
+        haskell =
+          prev.haskell
+          // {
+            packages =
+              prev.haskell.packages
+              // {
+                ghc984 = prev.haskell.packages.ghc984.override (old: {
+                  overrides =
+                    final.lib.composeExtensions
+                    (old.overrides or (_: _: {}))
+                    (self: super: {
+                      # GHC 9.8.4 writes haddock's `.haddock` interface
+                      # file non-deterministically (byte-different on every
+                      # run), which makes Nix reject the whole doc output as
+                      # "may not be deterministic". It is just the
+                      # downloadable interface linked from the HTML docs, so
+                      # delete it after haddock runs. (doHaddock /
+                      # doHaddockInterfaces are mkDerivation arguments with a
+                      # closed pattern, so they cannot be overridden from
+                      # callCabal2nix.)
+                      hq = self.callCabal2nix "hq-json" filteredSrc {};
+                    });
+                });
+              };
+          };
         # Profiling build of hq: dependencies come with profiling
         # libraries from profHaskellPackages and hq itself gets cost
         # centers, so running it with +RTS -p writes usable .prof files.
@@ -125,6 +151,7 @@
         packages.hq = pkgs.hq;
         packages.default = packages.hq;
         packages.hq-prof = pkgs.hq-prof;
+        packages.hq-ghc984 = pkgs.haskell.packages.ghc984.hq;
         # No -ddump-file-prefix: with -ddump-to-file alone GHC writes one
         # dump per module next to its object file (a prefix would merge
         # every unit into a single anonymous file). The summary covers
