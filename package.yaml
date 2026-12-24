@@ -64,7 +64,6 @@ ghc-options:
   - -fmax-worker-args=32
   - -fexpose-all-unfoldings
   - -fspecialise-aggressively
-  - -Wno-unused-packages # sydtest-discover gets marked as unused
 
 when:
   # GHC 9.10-only flags: GHC rejects unknown -f flags outright, so these
@@ -115,6 +114,8 @@ tests:
       - -rtsopts
       - -threaded
       - -with-rtsopts=-N
+    system-build-tools:
+      - sydtest-discover
     dependencies:
       - aeson >= 2.2.4 && < 2.3
       - base >= 4.19 && < 4.23
@@ -124,4 +125,3 @@ tests:
       - scientific >= 0.3.8 && < 0.4
       - streaming >= 0.2.4 && < 0.3
       - sydtest >= 0.20 && < 0.21
-      - sydtest-discover >= 0.0.0.4 && < 0.1
