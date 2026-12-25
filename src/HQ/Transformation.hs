@@ -198,8 +198,9 @@ runTransformation step value = case step of
   ConcatString suffix -> withString (String . (<> suffix)) value
   ConcatArray elements -> withArray (Array . (<> fromList elements)) value
   Trim -> withString (String . strip) value
-  Replace needle replacement ->
-    withString (String . T.replace needle replacement) value
+  Replace needle replacement
+    | T.null needle -> Left ReplaceEmptyNeedle
+    | otherwise -> withString (String . T.replace needle replacement) value
   StripPrefix prefix ->
     withString (String . stripAffix T.stripPrefix prefix) value
   StripSuffix suffix ->

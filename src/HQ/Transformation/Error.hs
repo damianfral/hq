@@ -24,6 +24,8 @@ data TransformationError
     KeyNotString
   | -- | A @filter@ predicate yielding a non-boolean.
     FilterNotBoolean
+  | -- | @replace@ with an empty needle.
+    ReplaceEmptyNeedle
 
 renderTransformationError :: TransformationError -> Text
 renderTransformationError err = case err of
@@ -37,3 +39,4 @@ renderTransformationError err = case err of
   XorBranchNotBoolean -> "expected a boolean result from each side of xor"
   KeyNotString -> "key transformation must yield a string"
   FilterNotBoolean -> "filter transformation must produce a boolean"
+  ReplaceEmptyNeedle -> "replace needle must not be empty"
