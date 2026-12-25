@@ -434,6 +434,8 @@ errorCases =
     ),
     ("rejects missing colon in object", "{\"a\" 1}", (== ExpectedColon)),
     ("rejects missing comma in array", "[1 2]", (== ExpectedCommaOrEnd)),
+    ("rejects trailing comma in array", "[1,]", (== UnexpectedChar ']')),
+    ("rejects trailing comma in object", "{\"a\":1,}", (== ExpectedObjectKey)),
     ("rejects invalid escape in string", "\"\\z\"", (== InvalidEscape 'z')),
     ("rejects invalid unicode escape", "\"\\uGGGG\"", (== InvalidUnicodeEscape)),
     ( "rejects invalid number --",

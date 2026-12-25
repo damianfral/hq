@@ -266,8 +266,8 @@ takeRawContainerChunks ::
   EmitState ->
   BSStream IO RewriteResult
 takeRawContainerChunks early config closing open dec txt st = case closing of
-  JSONEndArray -> segmented ExpectValue
-  JSONEndObject -> segmented ExpectKey
+  JSONEndArray -> segmented ExpectValueOrEndArray
+  JSONEndObject -> segmented ExpectKeyOrEndObject
   -- Unreachable: callers pass literal closings. Collect nothing.
   _ -> pure (RewriteResult st (Cursor [] dec txt))
   where

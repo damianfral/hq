@@ -50,7 +50,9 @@ data DecoderState = DecoderState
 
 data DecoderPhase
   = DecoderPhaseValue
+  | DecoderPhaseArrayStart
   | DecoderPhaseObjectKey
+  | DecoderPhaseObjectKeyRequired
   | DecoderPhaseObjectColon
   | DecoderPhaseObjectComma
   | DecoderPhaseArrayComma

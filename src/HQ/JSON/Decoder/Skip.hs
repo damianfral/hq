@@ -107,7 +107,9 @@ instance RawSink RawBody where
 
 data SkipExpect
   = ExpectValue
+  | ExpectValueOrEndArray
   | ExpectKey
+  | ExpectKeyOrEndObject
   | ExpectColon
   | ExpectObjComma
   | ExpectArrComma
@@ -181,8 +183,8 @@ skipContainerText ::
   StreamIO Text () ->
   IO (DecoderState, StreamIO Text ())
 skipContainerText early open decoder@DecoderState {..} text = case open of
-  JSONBeginArray -> skipRest ExpectValue
-  JSONBeginObject -> skipRest ExpectKey
+  JSONBeginArray -> skipRest ExpectValueOrEndArray
+  JSONBeginObject -> skipRest ExpectKeyOrEndObject
   _ -> pure (decoder, text)
   where
     -- The opener is already consumed, so the skip ends when the depth
@@ -223,48 +225,51 @@ generalExpect ::
   IO (SkipRest, s)
 generalExpect early body base depth stack expect input text = do
   sinkCheck body expect base depth stack input text
+  let scalarKeyword lit r t = do
+        (Collected (SkipRest rest' text'') kbody) <- scanKeyword early 1 r t lit
+        generalAfterValue early (sinkAppend (sinkEmbed kbody) body) base depth stack rest' text''
+      expectValue allowEndArray = do
+        (c, SkipRest rest text') <- nextSkipChar early input text
+        case c of
+          '{' ->
+            generalExpect early (sinkChar '{' body) base (deeper depth) (DecodeObject : stack) ExpectKeyOrEndObject rest text'
+          '[' ->
+            generalExpect early (sinkChar '[' body) base (deeper depth) (DecodeArray : stack) ExpectValueOrEndArray rest text'
+          '"' -> do
+            (SkipRest rest' text'', body') <-
+              generalStringGo early (sinkChar '"' body) rest text'
+            generalAfterValue early body' base depth stack rest' text''
+          't' -> scalarKeyword "true" rest text'
+          'f' -> scalarKeyword "false" rest text'
+          'n' -> scalarKeyword "null" rest text'
+          _
+            | c == '-' || isDigit c -> do
+                let phase = fromMaybe NumberSign (numberPhaseFromFirstChar c)
+                (Collected (SkipRest rest' text'') nbody) <-
+                  collectNumber early (rawChar c) phase rest text'
+                generalAfterValue early (sinkAppend (sinkEmbed nbody) body) base depth stack rest' text''
+            | c == ']',
+              allowEndArray -> case stack of
+                DecodeArray : ctxs ->
+                  generalAfterValue early (sinkChar ']' body) base (shallower depth) ctxs rest text'
+                _ -> leave early (HQDecodeError (UnexpectedChar c))
+            | otherwise -> leave early (HQDecodeError (UnexpectedChar c))
+      expectKey allowEndObject = do
+        (c, SkipRest rest text') <- nextSkipChar early input text
+        case c of
+          '}' | allowEndObject -> case stack of
+            _ : ctxs ->
+              generalAfterValue early (sinkChar '}' body) base (shallower depth) ctxs rest text'
+            [] -> leave early (HQDecodeError ExpectedObjectKey)
+          '"' -> do
+            (SkipRest rest' text'', body') <- generalStringGo early (sinkChar '"' body) rest text'
+            generalExpect early body' base depth stack ExpectColon rest' text''
+          _ -> leave early (HQDecodeError ExpectedObjectKey)
   case expect of
-    ExpectValue -> do
-      (c, SkipRest rest text') <- nextSkipChar early input text
-      case c of
-        '{' ->
-          generalExpect early (sinkChar '{' body) base (deeper depth) (DecodeObject : stack) ExpectKey rest text'
-        '[' ->
-          generalExpect early (sinkChar '[' body) base (deeper depth) (DecodeArray : stack) ExpectValue rest text'
-        '"' -> do
-          (SkipRest rest' text'', body') <-
-            generalStringGo early (sinkChar '"' body) rest text'
-          generalAfterValue early body' base depth stack rest' text''
-        't' -> scalarKeyword "true" rest text'
-        'f' -> scalarKeyword "false" rest text'
-        'n' -> scalarKeyword "null" rest text'
-        _
-          | c == '-' || isDigit c -> do
-              let phase = fromMaybe NumberSign (numberPhaseFromFirstChar c)
-              (Collected (SkipRest rest' text'') nbody) <-
-                collectNumber early (rawChar c) phase rest text'
-              generalAfterValue early (sinkAppend (sinkEmbed nbody) body) base depth stack rest' text''
-          | c == ']' -> case stack of
-              DecodeArray : ctxs ->
-                generalAfterValue early (sinkChar ']' body) base (shallower depth) ctxs rest text'
-              _ -> leave early (HQDecodeError (UnexpectedChar c))
-          | otherwise -> leave early (HQDecodeError (UnexpectedChar c))
-      where
-        scalarKeyword lit r t = do
-          (Collected (SkipRest rest' text'') kbody) <-
-            scanKeyword early 1 r t lit
-          generalAfterValue early (sinkAppend (sinkEmbed kbody) body) base depth stack rest' text''
-    ExpectKey -> do
-      (c, SkipRest rest text') <- nextSkipChar early input text
-      case c of
-        '}' -> case stack of
-          _ : ctxs ->
-            generalAfterValue early (sinkChar '}' body) base (shallower depth) ctxs rest text'
-          [] -> leave early (HQDecodeError ExpectedObjectKey)
-        '"' -> do
-          (SkipRest rest' text'', body') <- generalStringGo early (sinkChar '"' body) rest text'
-          generalExpect early body' base depth stack ExpectColon rest' text''
-        _ -> leave early (HQDecodeError ExpectedObjectKey)
+    ExpectValue -> expectValue False
+    ExpectValueOrEndArray -> expectValue True
+    ExpectKey -> expectKey False
+    ExpectKeyOrEndObject -> expectKey True
     ExpectColon -> do
       (c, SkipRest rest text') <- nextSkipChar early input text
       case c of

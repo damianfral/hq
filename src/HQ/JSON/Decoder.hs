@@ -87,12 +87,16 @@ parseStructuralChar ::
   Char -> Text -> DecoderState -> Either DecodeError DecoderResult
 parseStructuralChar !c !rest !decoder = case decoderPhase decoder of
   DecoderPhaseValue -> parseValueChar c rest decoder
+  DecoderPhaseArrayStart -> parseValueChar c rest decoder
   DecoderPhaseObjectKey
     | c == '}' -> case decoderStack decoder of
         (_ : contexts) ->
           let newDecoder = decoder {decoderStack = contexts}
            in emitEvent JSONEndObject rest newDecoder
         [] -> Left ExpectedObjectKey
+    | c == '"' -> startString StringKey rest decoder
+    | otherwise -> Left ExpectedObjectKey
+  DecoderPhaseObjectKeyRequired
     | c == '"' -> startString StringKey rest decoder
     | otherwise -> Left ExpectedObjectKey
   DecoderPhaseObjectColon
@@ -102,7 +106,7 @@ parseStructuralChar !c !rest !decoder = case decoderPhase decoder of
   DecoderPhaseObjectComma
     | c == ',' ->
         step
-          decoder {decoderInput = rest, decoderPhase = DecoderPhaseObjectKey}
+          decoder {decoderInput = rest, decoderPhase = DecoderPhaseObjectKeyRequired}
     | c == '}' -> case decoderStack decoder of
         (_ : contexts) ->
           let newDecoder = decoder {decoderStack = contexts}
@@ -123,10 +127,12 @@ parseStructuralChar !c !rest !decoder = case decoderPhase decoder of
   DecoderPhaseKeyword _ -> Left (UnexpectedChar c)
 
 parseValueChar :: Char -> Text -> DecoderState -> Either DecodeError DecoderResult
-parseValueChar !c !rest !decoder = case decoderStack decoder of
-  DecodeArray : contexts
-    | c == ']' ->
-        emitEvent JSONEndArray rest decoder {decoderStack = contexts}
+parseValueChar !c !rest !decoder = case decoderPhase decoder of
+  DecoderPhaseArrayStart
+    | c == ']' -> case decoderStack decoder of
+        DecodeArray : contexts ->
+          emitEvent JSONEndArray rest decoder {decoderStack = contexts}
+        _ -> Left (UnexpectedChar c)
   _ -> startValue c rest decoder
 
 startValue :: Char -> Text -> DecoderState -> Either DecodeError DecoderResult
@@ -147,7 +153,7 @@ startValue !c !rest !decoder = case c of
         decoder
           { decoderInput = rest,
             decoderStack = DecodeArray : decoderStack decoder,
-            decoderPhase = DecoderPhaseValue
+            decoderPhase = DecoderPhaseArrayStart
           }
   '"' -> startString StringValue rest decoder
   'n' -> startKeyword decoder rest "null" 1
