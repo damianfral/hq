@@ -61,8 +61,8 @@ gateTake :: Early HQError -> Optic -> Transformation -> Cursor -> IO GateResult
 gateTake early o t cur = do
   Materialized v ne@(firstEv :| _) afterValue <- materializeValue early cur
   keep <- orLeave early (gateValue o t v)
-  let Cursor _ dec txt = afterValue
-  pure (GateResult keep firstEv (Cursor (toList ne) dec txt) afterValue)
+  let Cursor buffered dec txt = afterValue
+  pure (GateResult keep firstEv (Cursor (toList ne <> buffered) dec txt) afterValue)
 
 -- | Apply a transformation, mapping failures to 'HQError'.
 -- Shared by rewriting (@over@) replacements.

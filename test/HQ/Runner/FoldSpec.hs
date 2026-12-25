@@ -222,6 +222,7 @@ filterCases =
     ("filters matching scalars", "filter id == 1", "1", Right [JSONNumber 1]),
     ("filters mismatched scalars", "filter id == 1", "2", Right []),
     ("composes after a filter", "each . filter @age == 30 . @name", "[{\"age\":30,\"name\":\"a\"},{\"age\":20,\"name\":\"b\"}]", Right [JSONString "a"]),
+    ("keeps values through a nested filter inside a filtered value", "filter @z (== 9) . @a . each . filter id (> 0)", "{\"a\":[1,2],\"z\":9}", Right [JSONNumber 1, JSONNumber 2]),
     ("keeps nested filtered values", "filter (filter @a == 1) (== {\"a\":1})", "{\"a\":1}", Right [JSONBeginObject, JSONObjectKey "a", JSONNumber 1, JSONEndObject]),
     ("fails when the predicate does not fit", "each . filter @a +1", "[{\"a\":\"x\"}]", Left "expected a number"),
     ("fails when the predicate is not boolean", "each . filter @a +1", "[{\"a\":1}]", Left "filter transformation must produce a boolean"),
