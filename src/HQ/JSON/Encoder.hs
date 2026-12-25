@@ -16,6 +16,8 @@ module HQ.JSON.Encoder
     emitRawOpen,
     emitRawTail,
     flushEmit,
+    setPendingKey,
+    discardPendingKey,
     outputBatchSize,
     Builder,
     Chunk (..),
@@ -96,43 +98,73 @@ outputBatchSize = 65536
 
 -- | Rewrite output accumulator: pending builder bytes plus the encoder
 -- context. Events buffer here and flush as 'LByteString' once full.
-data EmitState = EmitState !Builder !Int !EncoderState
+-- The optional pending key defers an object-key emission until the
+-- next value is actually emitted, so a deleted value drops its key.
+data EmitState = EmitState !Builder !Int !EncoderState !(Maybe Text)
 
 initialEmitState :: EmitState
-initialEmitState = EmitState mempty 0 initialEncoderState
+initialEmitState = EmitState mempty 0 initialEncoderState Nothing
+
+-- | Defer an object key until the next value emission.
+setPendingKey :: Text -> EmitState -> EmitState
+setPendingKey key (EmitState b s st _) = EmitState b s st (Just key)
+
+-- | Drop a pending key that was never followed by a value emission.
+discardPendingKey :: EmitState -> EmitState
+discardPendingKey (EmitState b s st _) = EmitState b s st Nothing
 
 -- | Append bytes to the pending builder, flushing once full.
 {-# INLINE appendEmit #-}
-appendEmit :: Builder -> Int -> Builder -> Int -> EncoderState -> BSStream IO EmitState
-appendEmit b s pend pendSize st =
+appendEmit :: Builder -> Int -> Builder -> Int -> EncoderState -> Maybe Text -> BSStream IO EmitState
+appendEmit b s pend pendSize st pending =
   let !pend' = pend <> b
       !pendSize' = pendSize + s
    in if pendSize' >= outputBatchSize
-        then S.yield (toLazyByteString pend') >> pure (EmitState mempty 0 st)
-        else pure (EmitState pend' pendSize' st)
+        then S.yield (toLazyByteString pend') >> pure (EmitState mempty 0 st pending)
+        else pure (EmitState pend' pendSize' st pending)
 
 -- | Buffer pre-encoded bytes without any separator bookkeeping.
 emitBuilder :: Builder -> Int -> EmitState -> BSStream IO EmitState
-emitBuilder b s (EmitState pend pendSize st) = appendEmit b s pend pendSize st
+emitBuilder b s (EmitState pend pendSize st pending) = appendEmit b s pend pendSize st pending
 
 -- | Format one event and buffer it.
 emitChunk :: EncoderConfig -> JSONEvent -> EmitState -> BSStream IO EmitState
-emitChunk config event (EmitState pend pendSize st) =
+emitChunk config event es@(EmitState pend pendSize st pending) = case pending of
+  Just key -> do
+    EmitState pend' pendSize' st' _ <- emitChunkRaw config (JSONObjectKey key) (EmitState pend pendSize st Nothing)
+    emitChunkRaw config event (EmitState pend' pendSize' st' Nothing)
+  Nothing -> emitChunkRaw config event es
+
+-- | Emit a single event with no pending-key handling.
+emitChunkRaw :: EncoderConfig -> JSONEvent -> EmitState -> BSStream IO EmitState
+emitChunkRaw config event (EmitState pend pendSize st pending) =
   case formatEvent config st event of
-    (Chunk b s, st') -> appendEmit b s pend pendSize st'
+    (Chunk b s, st') -> appendEmit b s pend pendSize st' pending
 
 -- | Transcribe a pre-encoded scalar body exactly as 'formatEvent'
 -- would for the equivalent scalar event, buffering the bytes.
 -- Inlined: runs once per verbatim scalar on the raw take path.
 {-# INLINE emitRawBytes #-}
 emitRawBytes :: EncoderConfig -> Builder -> Int -> EmitState -> BSStream IO EmitState
-emitRawBytes (EncoderConfig style valueOpts) bodyB bodyS (EmitState pend pendSize st) =
-  appendEmit (sepB <> bodyB <> finB) (sepS + bodyS + finS) pend pendSize st2
+emitRawBytes config bodyB bodyS es = do
+  EmitState pend pendSize st _ <- flushPendingKey config es
+  emitRawBytesRaw config bodyB bodyS (EmitState pend pendSize st Nothing)
+
+{-# INLINE emitRawBytesRaw #-}
+emitRawBytesRaw :: EncoderConfig -> Builder -> Int -> EmitState -> BSStream IO EmitState
+emitRawBytesRaw (EncoderConfig style valueOpts) bodyB bodyS (EmitState pend pendSize st pending) =
+  appendEmit (sepB <> bodyB <> finB) (sepS + bodyS + finS) pend pendSize st2 pending
   where
     (Chunk sepB sepS, st1) = beforeValue style st
     st2 = afterValue st1
     Chunk finB finS = finishTopValue joinOpt st2
     (ValueOptions _ joinOpt) = valueOpts
+
+-- | Flush a pending key, if any.
+flushPendingKey :: EncoderConfig -> EmitState -> BSStream IO EmitState
+flushPendingKey config (EmitState pend pendSize st pending) = case pending of
+  Just key -> emitChunkRaw config (JSONObjectKey key) (EmitState pend pendSize st Nothing)
+  Nothing -> pure (EmitState pend pendSize st Nothing)
 
 -- | Open a verbatim container body: the separator plus the opening
 -- bracket. Split out so bounded-segment collection emits separators
@@ -140,14 +172,20 @@ emitRawBytes (EncoderConfig style valueOpts) bodyB bodyS (EmitState pend pendSiz
 -- Inlined: runs once per verbatim container on the raw take path.
 {-# INLINE emitRawOpen #-}
 emitRawOpen :: EncoderConfig -> JSONEvent -> EmitState -> BSStream IO EmitState
-emitRawOpen (EncoderConfig style _) open (EmitState pend pendSize st) =
+emitRawOpen config open es = do
+  EmitState pend pendSize st _ <- flushPendingKey config es
+  emitRawOpenRaw config open (EmitState pend pendSize st Nothing)
+
+{-# INLINE emitRawOpenRaw #-}
+emitRawOpenRaw :: EncoderConfig -> JSONEvent -> EmitState -> BSStream IO EmitState
+emitRawOpenRaw (EncoderConfig style _) open (EmitState pend pendSize st pending) =
   case beforeValue style st of
     (Chunk sepB sepS, st') ->
       let (brackB, brackS) = case open of
             JSONBeginArray -> (openBracket, 1)
             JSONBeginObject -> (openBrace, 1)
             _ -> (mempty, 0)
-       in appendEmit (sepB <> brackB) (sepS + brackS) pend pendSize st'
+       in appendEmit (sepB <> brackB) (sepS + brackS) pend pendSize st' pending
 
 -- | Close a verbatim container body: mark the parent non-empty and
 -- emit the top-level separator. Split out so bounded-segment
@@ -155,15 +193,15 @@ emitRawOpen (EncoderConfig style _) open (EmitState pend pendSize st) =
 -- Inlined: runs once per verbatim container on the raw take path.
 {-# INLINE emitRawTail #-}
 emitRawTail :: EncoderConfig -> EmitState -> BSStream IO EmitState
-emitRawTail (EncoderConfig _ (ValueOptions _ joinOpt)) (EmitState pend pendSize st) =
+emitRawTail (EncoderConfig _ (ValueOptions _ joinOpt)) (EmitState pend pendSize st pending) =
   let st' = afterValue st
       Chunk finB finS = finishTopValue joinOpt st'
-   in appendEmit finB finS pend pendSize st'
+   in appendEmit finB finS pend pendSize st' pending
 
 -- | Flush pending bytes at end of document.
 flushEmit :: EmitState -> BSStream IO EmitState
-flushEmit es@(EmitState pend pendSize st)
-  | pendSize > 0 = S.yield (toLazyByteString pend) >> pure (EmitState mempty 0 st)
+flushEmit es@(EmitState pend pendSize st _pending)
+  | pendSize > 0 = S.yield (toLazyByteString pend) >> pure (EmitState mempty 0 st Nothing)
   | otherwise = pure es
 
 -- | Encode a 'Scientific' in compact JSON-compatible form, directly to

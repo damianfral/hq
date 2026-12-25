@@ -7,7 +7,15 @@ module HQ.Runner.Rewrite where
 import Data.Aeson (Value (..))
 import HQ.Early (Early, leave, orLeave)
 import HQ.Error (HQError (..))
-import HQ.JSON.Encoder (BSStream, EmitState, EncoderConfig, emitChunk, flushEmit)
+import HQ.JSON.Encoder
+  ( BSStream,
+    EmitState,
+    EncoderConfig,
+    discardPendingKey,
+    emitChunk,
+    flushEmit,
+    setPendingKey,
+  )
 import HQ.JSON.Event
 import HQ.Optic (Optic (..), focusesWhole, prismPredicate)
 import HQ.Runner.Cursor
@@ -289,20 +297,32 @@ applyKeyAction early config action key rest s = case action of
 -- 'Rewriter' to one object key. Keys are scalar strings, so the
 -- suffix either focuses the key as a whole (checked with
 -- 'focusesWhole', e.g. @Id@ or @_String@) or it matches nothing and
--- the key is kept.
+-- the key is kept. Filters are evaluated against the key string.
 rewriteKeyText :: Early HQError -> Optic -> Rewriter -> Text -> IO KeyAction
-rewriteKeyText early suffix rw key = case rw of
-  RewriteDelete
-    | focusesWhole suffix (JSONString key) -> pure DropKey
-    | otherwise -> pure KeepKey
-  RewriteTransform t
-    | focusesWhole suffix (JSONString key) ->
-        case runTransformation t (String key) of
-          Left err -> leave early $ HQTransformationError err
-          Right (String next) ->
-            pure (if next == key then KeepKey else RenameKey next)
-          Right _ -> leave early $ HQTransformationError KeyNotString
-    | otherwise -> pure KeepKey
+rewriteKeyText early suffix rw key = do
+  focused <- keyIsFocused early suffix key
+  case rw of
+    RewriteDelete
+      | focused -> pure DropKey
+      | otherwise -> pure KeepKey
+    RewriteTransform t
+      | focused ->
+          case runTransformation t (String key) of
+            Left err -> leave early $ HQTransformationError err
+            Right (String next) ->
+              pure (if next == key then KeepKey else RenameKey next)
+            Right _ -> leave early $ HQTransformationError KeyNotString
+      | otherwise -> pure KeepKey
+
+-- | Whether a key string is wholly focused by the remaining optic.
+-- Filters must be evaluated, since 'focusesWhole' cannot decide them.
+keyIsFocused :: Early HQError -> Optic -> Text -> IO Bool
+keyIsFocused early suffix key = case suffix of
+  Filter o t -> orLeave early (gateValue o t (String key))
+  Compose l r -> do
+    lOk <- keyIsFocused early l key
+    if lOk then keyIsFocused early r key else pure False
+  _ -> pure (focusesWhole suffix (JSONString key))
 
 -- | Rewrite one object member, returning the cursor after it.
 -- The key survives unless a @delete@ lands on the member value as
@@ -348,6 +368,11 @@ rewriteFilteredMember early rewriter config o t rest' key event rest st = do
     then emitKeyAndTake early config key valCursor st
     else case (rewriter, focusesWhole rest' firstEv) of
       (RewriteDelete, True) -> pure (RewriteResult st afterValue)
+      (RewriteDelete, False) -> do
+        let st' = setPendingKey key st
+        RewriteResult st'' after <-
+          rewriteRun early rewriter config rest' valCursor st'
+        pure (RewriteResult (discardPendingKey st'') after)
       _ -> do
         st' <- emitChunk config (JSONObjectKey key) st
         rewriteRun early rewriter config rest' valCursor st'
@@ -369,8 +394,10 @@ rewritePlainMember early rewriter config suffix key event rest st =
           after <- lift (skipValueE early (pushCursor event rest))
           pure (RewriteResult st after)
       | otherwise -> do
-          st' <- emitChunk config (JSONObjectKey key) st
-          rewriteRun early rewriter config suffix (pushCursor event rest) st'
+          let st' = setPendingKey key st
+          RewriteResult st'' after <-
+            rewriteRun early rewriter config suffix (pushCursor event rest) st'
+          pure (RewriteResult (discardPendingKey st'') after)
     RewriteTransform _ -> do
       st' <- emitChunk config (JSONObjectKey key) st
       rewriteRun early rewriter config suffix (pushCursor event rest) st'

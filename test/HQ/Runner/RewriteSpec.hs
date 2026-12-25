@@ -239,6 +239,8 @@ deleteCases =
     ("removes the first array element", "ix 0", "[10,20]", Right [JSONBeginArray, JSONNumber 20, JSONEndArray]),
     ("removes a member whose value is targeted by a composed optic", "@a._String", "{\"a\":\"x\",\"b\":\"y\"}", Right [JSONBeginObject, JSONObjectKey "b", JSONString "y", JSONEndObject]),
     ("keeps a member whose value does not match the composed prism", "@a._String", "{\"a\":5,\"b\":\"y\"}", Right [JSONBeginObject, JSONObjectKey "a", JSONNumber 5, JSONObjectKey "b", JSONString "y", JSONEndObject]),
+    ("removes a member when a nested filter deletes its whole value", "@a . _Number . filter id (== 5)", "{\"a\":5,\"b\":6}", Right [JSONBeginObject, JSONObjectKey "b", JSONNumber 6, JSONEndObject]),
+    ("keeps a member when a nested filter does not match", "@a . _Number . filter id (== 9)", "{\"a\":5,\"b\":6}", Right [JSONBeginObject, JSONObjectKey "a", JSONNumber 5, JSONObjectKey "b", JSONNumber 6, JSONEndObject]),
     ("removes composed fields but keeps the container", "@users.each.@name", "{\"users\":[{\"name\":\"a\",\"age\":1},{\"age\":2}]}", Right [JSONBeginObject, JSONObjectKey "users", JSONBeginArray, JSONBeginObject, JSONObjectKey "age", JSONNumber 1, JSONEndObject, JSONBeginObject, JSONObjectKey "age", JSONNumber 2, JSONEndObject, JSONEndArray, JSONEndObject]),
     ("removes the whole document with id", "id", "[1,2]", Right []),
     ("leaves a value alone when the composed optic does not reach it", "@a.@b", "{\"a\":{\"c\":1},\"b\":2}", Right [JSONBeginObject, JSONObjectKey "a", JSONBeginObject, JSONObjectKey "c", JSONNumber 1, JSONEndObject, JSONObjectKey "b", JSONNumber 2, JSONEndObject])
@@ -314,6 +316,7 @@ keysOverCases =
   [ ("renames every key", "keys", ConcatString "!", "{\"a\":1,\"b\":2}", Right [JSONBeginObject, JSONObjectKey "a!", JSONNumber 1, JSONObjectKey "b!", JSONNumber 2, JSONEndObject]),
     ("trims keys", "keys", Trim, "{\" a \":1}", Right [JSONBeginObject, JSONObjectKey "a", JSONNumber 1, JSONEndObject]),
     ("renames through a composed string prism", "keys . _String", ConcatString "!", "{\"a\":1}", Right [JSONBeginObject, JSONObjectKey "a!", JSONNumber 1, JSONEndObject]),
+    ("renames a key selected by a filter", "keys . filter id (== \"ab\")", ConcatString "!", "{\"ab\":1,\"cd\":2}", Right [JSONBeginObject, JSONObjectKey "ab!", JSONNumber 1, JSONObjectKey "cd", JSONNumber 2, JSONEndObject]),
     ("leaves keys alone when the prism does not match", "keys . _Number", Add 1, "{\"a\":1}", Right [JSONBeginObject, JSONObjectKey "a", JSONNumber 1, JSONEndObject]),
     ("leaves arrays unchanged", "keys", ConcatString "!", "[1,2]", Right [JSONBeginArray, JSONNumber 1, JSONNumber 2, JSONEndArray]),
     ("fails when the transformation does not fit keys", "keys", Add 1, "{\"a\":1}", Left "expected a number")
@@ -322,6 +325,7 @@ keysOverCases =
 keysSetCases :: [(String, Text, Text, Text, Either Text [JSONEvent])]
 keysSetCases =
   [ ("sets every key to a constant", "keys", "\"k\"", "{\"a\":1,\"b\":2}", Right [JSONBeginObject, JSONObjectKey "k", JSONNumber 1, JSONObjectKey "k", JSONNumber 2, JSONEndObject]),
+    ("sets a key selected by a filter", "keys . filter id (== \"ab\")", "\"xy\"", "{\"ab\":1,\"cd\":2}", Right [JSONBeginObject, JSONObjectKey "xy", JSONNumber 1, JSONObjectKey "cd", JSONNumber 2, JSONEndObject]),
     ("fails when the replacement is not a string", "keys", "5", "{\"a\":1}", Left "key transformation must yield a string")
   ]
 
@@ -329,6 +333,7 @@ keysDeleteCases :: [(String, Text, Text, Either Text [JSONEvent])]
 keysDeleteCases =
   [ ("removes every member", "keys", "{\"a\":1,\"b\":2}", Right [JSONBeginObject, JSONEndObject]),
     ("removes every member through a matching prism", "keys . _String", "{\"a\":1}", Right [JSONBeginObject, JSONEndObject]),
+    ("removes a key selected by a filter", "keys . filter id (== \"ab\")", "{\"ab\":1,\"cd\":2}", Right [JSONBeginObject, JSONObjectKey "cd", JSONNumber 2, JSONEndObject]),
     ("keeps members when the prism does not match", "keys . _Number", "{\"a\":1}", Right [JSONBeginObject, JSONObjectKey "a", JSONNumber 1, JSONEndObject]),
     ("leaves arrays unchanged on delete", "keys", "[1,2]", Right [JSONBeginArray, JSONNumber 1, JSONNumber 2, JSONEndArray])
   ]
