@@ -417,7 +417,19 @@ elementSeparator :: EncodeStyle -> Bool -> NestDepth -> Chunk
 elementSeparator Compact seen _ = if seen then Chunk comma 1 else Chunk mempty 0
 elementSeparator (Pretty width) seen (NestDepth depth) =
   let size = width * depth
-   in Chunk (prefix <> indentSpaces size) (size + 1 + fromEnum seen)
+      skip = if seen then 0 else 1
+   in if size <= 254
+        then
+          Chunk
+            (byteString $ BS.take (size + 2 - skip) (BS.drop skip sepPadding))
+            (size + 2 - skip)
+        else
+          Chunk
+            ((if seen then commaNewline else newline) <> indentSpaces size)
+            (size + 1 + fromEnum seen)
+
+sepPadding :: BS.ByteString
+sepPadding = BS.pack (44 : 10 : replicate 254 32)
 
 -- | Indentation via O(1) slices of a shared padding string.
 indentPadding :: BS.ByteString
