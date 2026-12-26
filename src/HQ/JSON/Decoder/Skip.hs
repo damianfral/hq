@@ -2,6 +2,7 @@
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE ImportQualifiedPost #-}
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE StrictData #-}
@@ -29,6 +30,9 @@ where
 import Control.Exception (throwIO)
 import Data.Char (isDigit)
 import Data.Text qualified as T
+import Data.Text.Array qualified as A
+import Data.Text.Internal qualified as TI
+import GHC.Exts (isTrue#, sameMutableByteArray#, unsafeCoerce#)
 import GHC.Show (Show (showsPrec), showString)
 import HQ.Early (Early, leave)
 import HQ.Error (HQError (..))
@@ -69,6 +73,7 @@ rawChar c = RawBody [T.singleton c] 1
 -- allocation) while both modes share one scanner. See SPECIALIZE pragmas
 -- below.
 class RawSink s where
+  sinkPunct :: Char -> Text -> s -> s
   sinkChar :: Char -> s -> s
   sinkText :: Text -> s -> s
   sinkAppend :: s -> s -> s
@@ -87,6 +92,7 @@ class RawSink s where
     IO ()
 
 instance RawSink () where
+  sinkPunct _ _ _ = ()
   sinkChar _ _ = ()
   sinkText _ _ = ()
   sinkAppend _ _ = ()
@@ -94,16 +100,32 @@ instance RawSink () where
   sinkCheck _ _ _ _ _ _ _ = pure ()
 
 instance RawSink RawBody where
+  -- the punctuation byte sits just before @rest@ in the same buffer
+  sinkPunct c (TI.Text arr off len) body
+    | len > 0 && off > 0 = mergeSlice (TI.Text arr (off - 1) 1) 1 body
+    | otherwise = rawChar c <> body
   sinkChar c body = rawChar c <> body
   sinkText t body
     | T.null t = body
-    | otherwise = RawBody (t : rawFrags body) (rawSize body + T.length t)
+    | otherwise = mergeSlice t (T.length t) body
   sinkAppend = (<>)
   sinkEmbed = identity
   sinkCheck body expect base depth stack input text
     | rawSize body > collectBudget =
         throwIO (CollectPaused body expect base depth stack input text)
     | otherwise = pure ()
+
+sameArr :: A.Array -> A.Array -> Bool
+sameArr (A.ByteArray a) (A.ByteArray b) =
+  isTrue# (sameMutableByteArray# (unsafeCoerce# a) (unsafeCoerce# b))
+
+-- extend the newest fragment when the new slice is contiguous with it
+mergeSlice :: Text -> Int -> RawBody -> RawBody
+mergeSlice t@(TI.Text a o l) n (RawBody frags size) = case frags of
+  TI.Text b o' l' : more
+    | o' + l' == o && sameArr a b ->
+        RawBody (TI.Text b o' (l' + l) : more) (size + n)
+  _ -> RawBody (t : frags) (size + n)
 
 data SkipExpect
   = ExpectValue
@@ -231,13 +253,19 @@ generalExpect early body base depth stack expect input text = do
       expectValue allowEndArray = do
         (c, SkipRest rest text') <- nextSkipChar early input text
         case c of
-          '{' ->
-            generalExpect early (sinkChar '{' body) base (deeper depth) (DecodeObject : stack) ExpectKeyOrEndObject rest text'
-          '[' ->
-            generalExpect early (sinkChar '[' body) base (deeper depth) (DecodeArray : stack) ExpectValueOrEndArray rest text'
+          '{' -> do
+            let sinkP = sinkPunct '{' rest body
+            let depth' = deeper depth
+            let stack' = DecodeObject : stack
+            generalExpect early sinkP base depth' stack' ExpectKeyOrEndObject rest text'
+          '[' -> do
+            let sinkP = sinkPunct '[' rest body
+            let depth' = deeper depth
+            let stack' = DecodeArray : stack
+            generalExpect early sinkP base depth' stack' ExpectValueOrEndArray rest text'
           '"' -> do
             (SkipRest rest' text'', body') <-
-              generalStringGo early (sinkChar '"' body) rest text'
+              generalStringGo early (sinkPunct '"' rest body) rest text'
             generalAfterValue early body' base depth stack rest' text''
           't' -> scalarKeyword "true" rest text'
           'f' -> scalarKeyword "false" rest text'
@@ -250,19 +278,22 @@ generalExpect early body base depth stack expect input text = do
                 generalAfterValue early (sinkAppend (sinkEmbed nbody) body) base depth stack rest' text''
             | c == ']',
               allowEndArray -> case stack of
-                DecodeArray : ctxs ->
-                  generalAfterValue early (sinkChar ']' body) base (shallower depth) ctxs rest text'
+                DecodeArray : ctxs -> do
+                  let sinkP = sinkPunct ']' rest body
+                  generalAfterValue early sinkP base (shallower depth) ctxs rest text'
                 _ -> leave early (HQDecodeError (UnexpectedChar c))
             | otherwise -> leave early (HQDecodeError (UnexpectedChar c))
       expectKey allowEndObject = do
         (c, SkipRest rest text') <- nextSkipChar early input text
         case c of
           '}' | allowEndObject -> case stack of
-            _ : ctxs ->
-              generalAfterValue early (sinkChar '}' body) base (shallower depth) ctxs rest text'
+            _ : ctxs -> do
+              let sinkP = sinkPunct '}' rest body
+              generalAfterValue early sinkP base (shallower depth) ctxs rest text'
             [] -> leave early (HQDecodeError ExpectedObjectKey)
           '"' -> do
-            (SkipRest rest' text'', body') <- generalStringGo early (sinkChar '"' body) rest text'
+            (SkipRest rest' text'', body') <-
+              generalStringGo early (sinkPunct '"' rest body) rest text'
             generalExpect early body' base depth stack ExpectColon rest' text''
           _ -> leave early (HQDecodeError ExpectedObjectKey)
   case expect of
@@ -273,24 +304,32 @@ generalExpect early body base depth stack expect input text = do
     ExpectColon -> do
       (c, SkipRest rest text') <- nextSkipChar early input text
       case c of
-        ':' -> generalExpect early (sinkChar ':' body) base depth stack ExpectValue rest text'
+        ':' -> do
+          let sinkP = sinkPunct ':' rest body
+          generalExpect early sinkP base depth stack ExpectValue rest text'
         _ -> leave early (HQDecodeError ExpectedColon)
     ExpectObjComma -> do
       (c, SkipRest rest text') <- nextSkipChar early input text
       case c of
-        ',' -> generalExpect early (sinkChar ',' body) base depth stack ExpectKey rest text'
+        ',' -> do
+          let sinkP = sinkPunct ',' rest body
+          generalExpect early sinkP base depth stack ExpectKey rest text'
         '}' -> case stack of
-          _ : ctxs ->
-            generalAfterValue early (sinkChar '}' body) base (shallower depth) ctxs rest text'
+          _ : ctxs -> do
+            let sinkP = sinkPunct '}' rest body
+            generalAfterValue early sinkP base (shallower depth) ctxs rest text'
           [] -> leave early (HQDecodeError ExpectedCommaOrEnd)
         _ -> leave early (HQDecodeError ExpectedCommaOrEnd)
     ExpectArrComma -> do
       (c, SkipRest rest text') <- nextSkipChar early input text
       case c of
-        ',' -> generalExpect early (sinkChar ',' body) base depth stack ExpectValue rest text'
+        ',' -> do
+          let sinkP = sinkPunct ',' rest body
+          generalExpect early sinkP base depth stack ExpectValue rest text'
         ']' -> case stack of
-          _ : ctxs ->
-            generalAfterValue early (sinkChar ']' body) base (shallower depth) ctxs rest text'
+          _ : ctxs -> do
+            let sinkP = sinkPunct ']' rest body
+            generalAfterValue early sinkP base (shallower depth) ctxs rest text'
           [] -> leave early (HQDecodeError ExpectedCommaOrEnd)
         _ -> leave early (HQDecodeError ExpectedCommaOrEnd)
 
@@ -367,7 +406,7 @@ generalStringGo early !body !inp !txt = do
       (SkipRest chunk rest') <- pullSkipText early mempty txt
       generalStringGo early body' chunk rest'
     Just (c, rest')
-      | c == '"' -> pure (SkipRest rest' txt, sinkChar '"' body')
+      | c == '"' -> pure (SkipRest rest' txt, sinkPunct '"' rest' body')
       | c == '\\' -> generalEscape early body' rest' txt
       | otherwise -> leave early (HQDecodeError (UnexpectedChar c))
 
