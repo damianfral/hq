@@ -377,11 +377,11 @@ generalEscape ::
 generalEscape early !body !input !text = do
   (SkipRest chunk rest) <- pullSkipText early input text
   case T.uncons chunk of
-    Nothing -> generalEscape early body mempty rest
     Just (c, rest')
       | c == 'u' -> generalUnicode early (sinkText (T.pack ['\\', 'u']) body) rest' rest 0 0
       | isSimpleEscape c -> generalStringGo early (sinkText (T.pack ['\\', c]) body) rest' rest
       | otherwise -> leave early (HQDecodeError (InvalidEscape c))
+    Nothing -> leave early (HQDecodeError UnexpectedEnd)
 
 {-# INLINE generalUnicode #-}
 generalUnicode ::
@@ -412,13 +412,13 @@ generalLowSurrogate ::
 generalLowSurrogate early !body !input !text = do
   (SkipRest chunk rest) <- pullSkipText early input text
   case T.uncons chunk of
-    Nothing -> generalLowSurrogate early body mempty rest
     Just ('\\', rest') -> case T.uncons rest' of
       Nothing -> generalLowBackslash early (sinkChar '\\' body) rest
       Just ('u', rest'') ->
         generalLowDigits early (sinkText (T.pack ['\\', 'u']) body) rest'' rest 0 0
       _ -> leave early (HQDecodeError InvalidSurrogatePair)
-    _ -> leave early (HQDecodeError InvalidSurrogatePair)
+    Just _ -> leave early (HQDecodeError InvalidSurrogatePair)
+    Nothing -> leave early (HQDecodeError UnexpectedEnd)
 
 {-# INLINE generalLowBackslash #-}
 generalLowBackslash ::
@@ -426,9 +426,9 @@ generalLowBackslash ::
 generalLowBackslash early !body !text = do
   (SkipRest chunk rest) <- pullSkipText early mempty text
   case T.uncons chunk of
-    Nothing -> generalLowBackslash early body rest
     Just ('u', rest') -> generalLowDigits early (sinkChar 'u' body) rest' rest 0 0
-    _ -> leave early (HQDecodeError InvalidSurrogatePair)
+    Just _ -> leave early (HQDecodeError InvalidSurrogatePair)
+    Nothing -> leave early (HQDecodeError UnexpectedEnd)
 
 {-# INLINE generalLowDigits #-}
 generalLowDigits ::
@@ -440,22 +440,19 @@ generalLowDigits early !body !input !text !value !digits
         else leave early $ HQDecodeError InvalidSurrogatePair
   | otherwise = do
       (SkipRest chunk rest) <- pullSkipText early input text
-      case T.uncons chunk of
-        Nothing -> generalLowDigits early body mempty rest value digits
-        Just _ -> do
-          let (value', digits', rest') = accumulateHex value digits chunk
-              consumed = digits' - digits
-              piece = T.take consumed chunk
-              body' = sinkText piece body
-          if digits' == 4
-            then
-              if isLowSurrogate value'
-                then generalStringGo early body' rest' rest
-                else leave early $ HQDecodeError InvalidSurrogatePair
-            else
-              if T.null rest'
-                then generalLowDigits early body' mempty rest value' digits'
-                else leave early $ HQDecodeError InvalidUnicodeEscape
+      let (value', digits', rest') = accumulateHex value digits chunk
+          consumed = digits' - digits
+          piece = T.take consumed chunk
+          body' = sinkText piece body
+      if digits' == 4
+        then
+          if isLowSurrogate value'
+            then generalStringGo early body' rest' rest
+            else leave early $ HQDecodeError InvalidSurrogatePair
+        else
+          if T.null rest'
+            then generalLowDigits early body' mempty rest value' digits'
+            else leave early $ HQDecodeError InvalidUnicodeEscape
 
 {-# SPECIALIZE generalStringGo :: Early HQError -> () -> Text -> StreamIO Text () -> IO (SkipRest, ()) #-}
 {-# SPECIALIZE generalStringGo :: Early HQError -> RawBody -> Text -> StreamIO Text () -> IO (SkipRest, RawBody) #-}
