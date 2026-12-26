@@ -103,7 +103,8 @@ rewriteValue early rewriter config input st = case rewriter of
   -- A constant replacement never reads the focused value: skip it
   -- at the text level instead of decoding it.
   RewriteTransform (Const value) -> do
-    emitValueChunks config value st =<< lift (skipValueE early input)
+    after <- lift (skipValueE early input)
+    emitScalarOrValue config value st after
   RewriteTransform t -> rewriteTransformed early t config input st
 
 -- | Apply a non-constant transformation. Scalar focused values take
