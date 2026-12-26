@@ -106,7 +106,10 @@ parseStructuralChar !c !rest !decoder = case decoderPhase decoder of
   DecoderPhaseObjectComma
     | c == ',' ->
         step
-          decoder {decoderInput = rest, decoderPhase = DecoderPhaseObjectKeyRequired}
+          decoder
+            { decoderInput = rest,
+              decoderPhase = DecoderPhaseObjectKeyRequired
+            }
     | c == '}' -> case decoderStack decoder of
         (_ : contexts) ->
           let newDecoder = decoder {decoderStack = contexts}
@@ -163,7 +166,10 @@ startValue !c !rest !decoder = case c of
     | isNumberStart c ->
         let numState = startNumberState c
          in stepNumber
-              decoder {decoderInput = rest, decoderPhase = DecoderPhaseNumber numState}
+              decoder
+                { decoderInput = rest,
+                  decoderPhase = DecoderPhaseNumber numState
+                }
               numState
     | otherwise -> Left (UnexpectedChar c)
 
@@ -202,7 +208,8 @@ classifyTerminal dec = case finish dec of
   Right (NeedInput _) -> TerminalError UnexpectedEnd
   Right (Emit event dec') -> TerminalEmit (TerminalEmitted event dec')
 
--- | Decode complete text chunks to events (single-shot driver for literals and tests).
+-- | Decode complete text chunks to events (single-shot driver for
+-- literals and tests).
 decodeTexts :: [Text] -> Either DecodeError [JSONEvent]
 decodeTexts = go initialDecoder
   where
@@ -241,7 +248,8 @@ pullEvent early decoder txtStream = case step decoder of
   where
     pullMore :: DecoderState -> StreamIO Text () -> IO Next
     pullMore dec txt
-      -- Pending input takes precedence over pulling more text; only a drained decoder may end.
+      -- Pending input takes precedence over pulling more text; only a
+      -- drained decoder may end.
       | not (T.null (decoderInput dec)) = case step dec of
           Left err -> leave early (HQDecodeError err)
           Right (Emit event dec') -> pure (NextEvent (NextEmitted event dec' txt))
@@ -273,4 +281,5 @@ pullEvent early decoder txtStream = case step decoder of
     finishEnd dec = case classifyTerminal dec of
       TerminalEnd -> pure EndOfInput
       TerminalError err -> leave early (HQDecodeError err)
-      TerminalEmit (TerminalEmitted event dec') -> pure $ NextEvent (NextEmitted event dec' (pure ()))
+      TerminalEmit (TerminalEmitted event dec') ->
+        pure $ NextEvent $ NextEmitted event dec' (pure ())

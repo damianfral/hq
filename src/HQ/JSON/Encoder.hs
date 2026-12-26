@@ -77,9 +77,9 @@ data ValueOptions = ValueOptions Raw Join
 -- already emitted a value; 'EncodeObjectAfterKey' awaits a key's value.
 data EncodeContext
   = -- | Inside an array; 'True' once at least one element was emitted.
-    EncodeArray !Bool
+    EncodeArray Bool
   | -- | Inside an object; 'True' once at least one pair was emitted.
-    EncodeObject !Bool
+    EncodeObject Bool
   | -- | A key was just emitted; the next event is its value.
     EncodeObjectAfterKey
 
@@ -87,7 +87,7 @@ data EncodeContext
 -- plus their depth, kept in sync by construction (only 'formatEvent'
 -- and 'closeContainer' reshape it). Output buffering lives in
 -- 'EmitState', not here, so formatting stays pure.
-data EncoderState = EncoderState ![EncodeContext] !NestDepth
+data EncoderState = EncoderState [EncodeContext] NestDepth
 
 initialEncoderState :: EncoderState
 initialEncoderState = EncoderState [] initialDepth
@@ -100,7 +100,7 @@ outputBatchSize = 65536
 -- context. Events buffer here and flush as 'LByteString' once full.
 -- The optional pending key defers an object-key emission until the
 -- next value is actually emitted, so a deleted value drops its key.
-data EmitState = EmitState !Builder !Int !EncoderState !(Maybe Text)
+data EmitState = EmitState Builder Int EncoderState (Maybe Text)
 
 initialEmitState :: EmitState
 initialEmitState = EmitState mempty 0 initialEncoderState Nothing
@@ -459,7 +459,7 @@ colonSeparator (Pretty _) = Chunk colonSpace 2
 -- boundaries may shift with content; output bytes are unaffected.
 -- Strict fields plus strict 'case' deconstruction keep every component
 -- thunk-free.
-data Chunk = Chunk {chunkBuilder :: !Builder, chunkSize :: !Int}
+data Chunk = Chunk {chunkBuilder :: Builder, chunkSize :: Int}
 
 instance Semigroup Chunk where
   Chunk b1 s1 <> Chunk b2 s2 = let !s = s1 + s2 in Chunk (b1 <> b2) s
