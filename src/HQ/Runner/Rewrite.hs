@@ -104,10 +104,47 @@ rewriteValue early rewriter config input st = case rewriter of
   -- at the text level instead of decoding it.
   RewriteTransform (Const value) -> do
     emitValueChunks config value st =<< lift (skipValueE early input)
-  RewriteTransform t -> do
-    Materialized v _ rest <- lift (materializeValue early input)
-    value <- lift (orLeave early (applyTransformation t v))
-    emitValueChunks config value st rest
+  RewriteTransform t -> rewriteTransformed early t config input st
+
+-- | Apply a non-constant transformation. Scalar focused values take
+-- a fast path: read the single event directly, transform it, emit the
+-- result — no event-list materialization or Value round-trip.
+rewriteTransformed ::
+  Early HQError -> Transformation -> EncoderConfig -> RewriteContinuation
+rewriteTransformed early t config input st = do
+  mstep <- lift (pullCursor early input)
+  case mstep of
+    Nothing -> lift (leave early $ HQRunnerError UnexpectedEndOfInput)
+    Just (Step event rest) -> case scalarEventToValue event of
+      Just v -> do
+        value <- lift (orLeave early (applyTransformation t v))
+        emitScalarOrValue config value st rest
+      Nothing -> do
+        Materialized v _ after <- lift (materializeValue early (pushCursor event rest))
+        value <- lift (orLeave early (applyTransformation t v))
+        emitValueChunks config value st after
+
+scalarEventToValue :: JSONEvent -> Maybe Value
+scalarEventToValue (JSONString t) = Just (String t)
+scalarEventToValue (JSONNumber n) = Just (Number n)
+scalarEventToValue (JSONBool b) = Just (Bool b)
+scalarEventToValue JSONNull = Just Null
+scalarEventToValue _ = Nothing
+
+emitScalarOrValue ::
+  EncoderConfig -> Value -> EmitState -> Cursor -> BSStream IO RewriteResult
+emitScalarOrValue config value st cursor = case valueEvent value of
+  Just event -> do
+    st' <- emitChunk config event st
+    pure (RewriteResult st' cursor)
+  Nothing -> emitValueChunks config value st cursor
+
+valueEvent :: Value -> Maybe JSONEvent
+valueEvent (String t) = Just (JSONString t)
+valueEvent (Number n) = Just (JSONNumber n)
+valueEvent (Bool b) = Just (JSONBool b)
+valueEvent Null = Just JSONNull
+valueEvent _ = Nothing
 
 -- | Emit a transformed value's events as chunks.
 emitValueChunks ::
