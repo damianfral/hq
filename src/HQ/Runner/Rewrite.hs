@@ -184,6 +184,30 @@ rewriteJust early rewriter config suffix input st =
     (Step event rest) ->
       rewriteRun early rewriter config suffix (pushCursor event rest) st
 
+-- | Open an object body and traverse it.
+withObjectBody ::
+  Early HQError ->
+  EncoderConfig ->
+  (ObjectStep -> EmitState -> BSStream IO RewriteResult) ->
+  Cursor ->
+  EmitState ->
+  BSStream IO RewriteResult
+withObjectBody early config body rest s = do
+  st' <- emitChunk config JSONBeginObject s
+  traverseObjectChunks early config rest st' body
+
+-- | Open an array body and traverse it.
+withArrayBody ::
+  Early HQError ->
+  EncoderConfig ->
+  (Step -> EmitState -> BSStream IO RewriteResult) ->
+  Cursor ->
+  EmitState ->
+  BSStream IO RewriteResult
+withArrayBody early config body rest s = do
+  st' <- emitChunk config JSONBeginArray s
+  traverseArrayChunks early config rest st' body
+
 -- | Array index: rewrite the element at @index@, pass through the
 -- rest of the array. Non-arrays pass through unchanged.
 rewriteIndex ::
@@ -194,14 +218,16 @@ rewriteIndex ::
   Optic ->
   RewriteContinuation
 rewriteIndex early rewriter config index suffix input st =
-  onOpenOrSkipChunks early config input st eventsWithCont
+  onOpenOrSkipChunks
+    early
+    config
+    input
+    st
+    [ ( JSONBeginArray,
+        \rest s -> go index rest =<< emitChunk config JSONBeginArray s
+      )
+    ]
   where
-    eventsWithCont =
-      [ ( JSONBeginArray,
-          \rest s -> go index rest =<< emitChunk config JSONBeginArray s
-        )
-      ]
-
     go n stream s = do
       step <- lift (expectArrayStep early stream)
       case step of
@@ -210,7 +236,8 @@ rewriteIndex early rewriter config index suffix input st =
           pure (RewriteResult s' rest)
         Right (Step event rest)
           | n == 0 -> do
-              RewriteResult s' after <- rewriteRun early rewriter config suffix (pushCursor event rest) s
+              RewriteResult s' after <-
+                rewriteRun early rewriter config suffix (pushCursor event rest) s
               go (-1) after s'
           | otherwise -> do
               RewriteResult s' after <-
@@ -228,58 +255,54 @@ rewriteField ::
   Optic ->
   RewriteContinuation
 rewriteField early rewriter config name suffix input st =
-  onOpenOrSkipChunks early config input st eventsWithCont
-  where
-    eventsWithCont =
-      [ ( JSONBeginObject,
-          \rest s -> do
-            st' <- emitChunk config JSONBeginObject s
-            traverseObjectChunks early config rest st'
-              $ \(ObjectStep key rest') s' ->
-                if key == name
-                  then rewriteOneMember early rewriter config suffix key rest' s'
-                  else emitKeyAndTake early config key rest' s'
-        )
-      ]
+  onOpenOrSkipChunks
+    early
+    config
+    input
+    st
+    [ ( JSONBeginObject,
+        withObjectBody early config $ \(ObjectStep key rest') s' ->
+          if key == name
+            then rewriteOneMember early rewriter config suffix key rest' s'
+            else emitKeyAndTake early config key rest' s'
+      )
+    ]
 
 -- | The @each@ traversal: rewrite every array element, or every
 -- object member value. Non-containers pass through.
 rewriteEach ::
   Early HQError -> Rewriter -> EncoderConfig -> Optic -> RewriteContinuation
 rewriteEach early rewriter config suffix input st =
-  onOpenOrSkipChunks early config input st eventsWithCont
-  where
-    eventsWithCont =
-      [ ( JSONBeginArray,
-          \rest s -> do
-            st' <- emitChunk config JSONBeginArray s
-            traverseArrayChunks early config rest st' $ \(Step event rest') s' ->
-              rewriteRun early rewriter config suffix (pushCursor event rest') s'
-        ),
-        ( JSONBeginObject,
-          \rest s -> do
-            st' <- emitChunk config JSONBeginObject s
-            traverseObjectChunks early config rest st' $ \(ObjectStep key rest') s' ->
-              rewriteOneMember early rewriter config suffix key rest' s'
-        )
-      ]
+  onOpenOrSkipChunks
+    early
+    config
+    input
+    st
+    [ ( JSONBeginArray,
+        withArrayBody early config $ \(Step event rest') s' ->
+          rewriteRun early rewriter config suffix (pushCursor event rest') s'
+      ),
+      ( JSONBeginObject,
+        withObjectBody early config $ \(ObjectStep key rest') s' ->
+          rewriteOneMember early rewriter config suffix key rest' s'
+      )
+    ]
 
 -- | The @values@ traversal: rewrite every object member value.
 -- Arrays and scalars pass through unchanged (unlike 'rewriteEach').
 rewriteValues ::
   Early HQError -> Rewriter -> EncoderConfig -> Optic -> RewriteContinuation
 rewriteValues early rewriter config suffix input st =
-  onOpenOrSkipChunks early config input st eventsWithCont
-  where
-    eventsWithCont =
-      [ ( JSONBeginObject,
-          \rest s -> do
-            st' <- emitChunk config JSONBeginObject s
-            traverseObjectChunks early config rest st'
-              $ \(ObjectStep key rest') s' ->
-                rewriteOneMember early rewriter config suffix key rest' s'
-        )
-      ]
+  onOpenOrSkipChunks
+    early
+    config
+    input
+    st
+    [ ( JSONBeginObject,
+        withObjectBody early config $ \(ObjectStep key rest') s' ->
+          rewriteOneMember early rewriter config suffix key rest' s'
+      )
+    ]
 
 -- | The @filter@ optic: gate the focused value as a whole, running
 -- the suffix on kept values and passing dropped values through

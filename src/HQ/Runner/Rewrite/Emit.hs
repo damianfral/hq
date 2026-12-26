@@ -16,7 +16,6 @@ import HQ.JSON.Decoder.Skip
 import HQ.JSON.Encoder
 import HQ.JSON.Event (JSONEvent (..), matchingClose)
 import HQ.Runner.Cursor
-import HQ.Runner.Error (RunnerError (..))
 import HQ.Runner.Take (pullOne, takeContainerGeneric)
 import Relude hiding (Compose, id, many, some, state)
 
@@ -158,11 +157,9 @@ takeValueChunks early config cursor st = case peekRawScalar cursor of
           st' <- emitChunk config event st
           case matchingClose event of
             Just closing -> takeContainerChunks early config closing cursor' st'
-            Nothing -> case event of
-              JSONEndArray -> lift (leave early $ HQRunnerError UnexpectedEndOfArray)
-              JSONEndObject -> lift (leave early $ HQRunnerError UnexpectedEndOfObject)
-              JSONObjectKey _ -> lift (leave early $ HQRunnerError UnexpectedObjectKey)
-              _ -> pure (RewriteResult st' cursor')
+            Nothing -> case structuralMismatch event of
+              Just err -> lift (leave early $ HQRunnerError err)
+              Nothing -> pure (RewriteResult st' cursor')
     -- Wholesale containers bypass event decoding only when nothing is
     -- buffered (buffered replay has no source text to collect) and the
     -- output is compact (verbatim bytes are already canonical there;

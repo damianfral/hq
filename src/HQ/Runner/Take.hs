@@ -46,11 +46,9 @@ takeValue early cursor = do
   S.yield event
   case matchingClose event of
     Just closing -> takeContainerFrom early closing cursor'
-    Nothing -> case event of
-      JSONEndArray -> lift (leave early $ HQRunnerError UnexpectedEndOfArray)
-      JSONEndObject -> lift (leave early $ HQRunnerError UnexpectedEndOfObject)
-      JSONObjectKey _ -> lift (leave early $ HQRunnerError UnexpectedObjectKey)
-      _ -> pure cursor'
+    Nothing -> case structuralMismatch event of
+      Just err -> lift (leave early $ HQRunnerError err)
+      Nothing -> pure cursor'
 
 takeFirstValue :: EventStream r -> EventStream ()
 takeFirstValue = go (0 :: Int)
@@ -64,15 +62,13 @@ takeFirstValue = go (0 :: Int)
           case event of
             JSONBeginArray -> go (depth + 1) rest
             JSONBeginObject -> go (depth + 1) rest
-            JSONEndArray
-              | depth == 1 -> pure ()
-              | otherwise -> go (depth - 1) rest
-            JSONEndObject
-              | depth == 1 -> pure ()
-              | otherwise -> go (depth - 1) rest
+            JSONEndArray -> close depth rest
+            JSONEndObject -> close depth rest
             _
               | depth == 0 -> pure ()
               | otherwise -> go depth rest
+    close 1 _ = pure ()
+    close depth rest = go (depth - 1) rest
 
 -- | Take a container body event by event, driving the decoder directly.
 -- Thin wrapper over 'takeContainerGeneric' with 'S.yield' as the output

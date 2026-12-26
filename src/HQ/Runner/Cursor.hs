@@ -55,6 +55,15 @@ pushCursor :: JSONEvent -> Cursor -> Cursor
 pushCursor event (Cursor buffered decoder text) =
   Cursor (event : buffered) decoder text
 
+-- | Map a structural JSON event to the runner error it represents when
+-- encountered where a value was expected.
+structuralMismatch :: JSONEvent -> Maybe RunnerError
+structuralMismatch event = case event of
+  JSONEndArray -> Just UnexpectedEndOfArray
+  JSONEndObject -> Just UnexpectedEndOfObject
+  JSONObjectKey _ -> Just UnexpectedObjectKey
+  _ -> Nothing
+
 -- | Poll for the next top-level document at the cursor. Resets a
 -- finished decoder over the remaining input and pushes the first event
 -- back for the query to consume; 'Nothing' at clean end of input.
@@ -119,11 +128,9 @@ skipValueE early input = do
       Just closing
         | null buffered -> skipOpened event decoder text buffered
         | otherwise -> drainNested closing (Cursor buffered decoder text)
-      Nothing -> case event of
-        JSONEndArray -> leave early $ HQRunnerError UnexpectedEndOfArray
-        JSONEndObject -> leave early $ HQRunnerError UnexpectedEndOfObject
-        JSONObjectKey _ -> leave early $ HQRunnerError UnexpectedObjectKey
-        _ -> pure (Cursor buffered decoder text)
+      Nothing -> case structuralMismatch event of
+        Just err -> leave early $ HQRunnerError err
+        Nothing -> pure (Cursor buffered decoder text)
     skipOpened event decoder text buffered = do
       (decoder', rest) <- skipContainerText early event decoder text
       pure (Cursor buffered decoder' rest)
@@ -135,11 +142,9 @@ skipValueE early input = do
         Nothing -> leave early $ HQRunnerError UnexpectedEndOfInput
         Just (Step event rest) -> case matchingClose event of
           Just closing -> drainNested closing rest
-          Nothing -> case event of
-            JSONEndArray -> leave early $ HQRunnerError UnexpectedEndOfArray
-            JSONEndObject -> leave early $ HQRunnerError UnexpectedEndOfObject
-            JSONObjectKey _ -> leave early $ HQRunnerError UnexpectedObjectKey
-            _ -> pure rest
+          Nothing -> case structuralMismatch event of
+            Just err -> leave early $ HQRunnerError err
+            Nothing -> pure rest
     drainNested :: JSONEvent -> Cursor -> IO Cursor
     drainNested closing stream = do
       result <- pullCursor early stream
