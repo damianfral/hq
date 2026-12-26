@@ -2,7 +2,7 @@
   description = "A JSON processor inspired by jq, with a lens-inspired query language.";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     flake-utils.url = "github:numtide/flake-utils";
     nix-filter.url = "github:numtide/nix-filter";
     pre-commit-hooks.url = "github:cachix/git-hooks.nix";
