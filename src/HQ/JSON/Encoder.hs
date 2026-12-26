@@ -39,6 +39,7 @@ import Data.ByteString.Builder (Builder, byteString, char7, charUtf8, integerDec
 import Data.Scientific (Scientific, base10Exponent, coefficient)
 import Data.Text qualified as Text
 import Data.Text.Encoding (encodeUtf8Builder)
+import Data.Text.Foreign (lengthWord8)
 import HQ.JSON.Decoder.Core (NestDepth (..), deeper, initialDepth, isStringChar, shallower)
 import HQ.JSON.Event (JSONEvent (..))
 import Relude hiding (Compose, id, many, some, state)
@@ -416,7 +417,6 @@ elementSeparator :: EncodeStyle -> Bool -> NestDepth -> Chunk
 elementSeparator Compact seen _ = if seen then Chunk comma 1 else Chunk mempty 0
 elementSeparator (Pretty width) seen (NestDepth depth) =
   let size = width * depth
-      prefix = if seen then commaNewline else newline
    in Chunk (prefix <> indentSpaces size) (size + 1 + fromEnum seen)
 
 -- | Indentation via O(1) slices of a shared padding string.
@@ -480,9 +480,11 @@ encodeEvent = \case
   JSONString text -> encodeString text
 
 encodeString :: Text -> Chunk
-encodeString text =
-  case encodeStringBody text of
-    Chunk body bodySize -> Chunk (char7 '"' <> body <> char7 '"') (bodySize + 2)
+encodeString text
+  | Text.all isStringChar text =
+      Chunk (char7 '"' <> encodeUtf8Builder text <> char7 '"') (lengthWord8 text + 2)
+  | otherwise = case encodeStringBody text of
+      Chunk body bodySize -> Chunk (char7 '"' <> body <> char7 '"') (bodySize + 2)
 
 encodeRawString :: Text -> Chunk
 encodeRawString text =
