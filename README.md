@@ -275,11 +275,11 @@ curl -s https://api.github.com/repos/damianfral/hq \
 ## Performance
 
 On the 100 MB hq-bench-data benchmark (bench/bench.sh), fold runs about
-3x faster than jq, while over/set/delete perform around 1.2x faster.
+3x faster than jq, while over/set/delete perform around 1.5x faster.
 
 hq streams the input without materializing the document, keeping peak
 RSS at \~14MB versus \~600 MB for jq.
 
-![runtime](https://raw.githubusercontent.com/damianfral/hq/refs/heads/master/bench/v0.1.1/bench_runtime.svg)
+![runtime](https://raw.githubusercontent.com/damianfral/hq/refs/heads/master/bench/v0.1.3/bench_runtime.svg)
 
-![memory](https://raw.githubusercontent.com/damianfral/hq/refs/heads/master/bench/v0.1.1/bench_memory.svg)
+![memory](https://raw.githubusercontent.com/damianfral/hq/refs/heads/master/bench/v0.1.3/bench_memory.svg)
