@@ -449,6 +449,19 @@ chunkedRewriteSpec = describe "chunked input" $ do
             actual <- runRewriteChunks (\early -> runDelete early optic testConfig) chunks
             actual `shouldBe` expected
 
+  it "copies untouched scalars verbatim wherever the input is split" $ do
+    Right optic <- pure (parseOptic "@absent")
+    let doc = "{\"n\":1e5,\"s\" : \"\\u0041\\/\", \"e\":  2.5E-3}"
+        cases =
+          [ (compactTestConfig, "{\"n\":1e5,\"s\":\"\\u0041\\/\",\"e\":2.5E-3}\n"),
+            (testConfig, "{\n  \"n\": 1e5,\n  \"s\": \"\\u0041\\/\",\n  \"e\": 2.5E-3\n}\n")
+          ]
+        chunkings = map T.singleton (toString doc) : splits doc
+    forM_ cases $ \(config, expected) ->
+      forM_ chunkings $ \chunks ->
+        runRewriteDocumentsTest (\early -> runDelete early optic config) chunks
+          `shouldReturn` Right expected
+
 overChunkCases :: [(Text, Transformation, Text)]
 overChunkCases =
   [ ("@users.each.@age", Add 1, "{\"users\":[{\"age\":1},{\"age\":2}]}"),

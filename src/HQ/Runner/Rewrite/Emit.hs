@@ -18,6 +18,7 @@ import HQ.JSON.Event (JSONEvent (..), matchingClose)
 import HQ.Runner.Cursor
 import HQ.Runner.Take (pullOne, takeContainerGeneric)
 import Relude hiding (Compose, id, many, some, state)
+import Streaming.Prelude qualified as S
 
 -- | Rewrite output: byte stream returning advanced emit state and cursor.
 type RewriteContinuation = Cursor -> EmitState -> BSStream IO RewriteResult
@@ -146,40 +147,75 @@ takeValueChunks ::
   Cursor ->
   EmitState ->
   BSStream IO RewriteResult
-takeValueChunks early config cursor st = case peekRawScalar cursor of
-  Just (RawString afterQuote, dec, txt) ->
-    takeRawStringChunks early config afterQuote dec txt st
-  Just (RawNumber atNumber, dec, txt) ->
-    takeRawNumberChunks early config atNumber dec txt st
-  Nothing -> do
-    (Step event cursor') <- lift (pullOne early cursor)
-    let slowPath = do
-          st' <- emitChunk config event st
-          case matchingClose event of
-            Just closing -> takeContainerChunks early config closing cursor' st'
-            Nothing -> case structuralMismatch event of
-              Just err -> lift (leave early $ HQRunnerError err)
-              Nothing -> pure (RewriteResult st' cursor')
-    -- Wholesale containers bypass event decoding only when nothing is
-    -- buffered (buffered replay has no source text to collect) and the
-    -- output is compact (verbatim bytes are already canonical there;
-    -- pretty output must be generated).
-    case event of
-      JSONBeginArray -> case cursor' of
-        Cursor [] dec txt
-          | outputStyle config == Compact ->
-              takeRawContainerChunks early config JSONEndArray JSONBeginArray dec txt st
+takeValueChunks early config cursor0 st =
+  case peekRawScalar cursor0 of
+    Just raw -> takeRaw raw
+    -- Either not a scalar, or the value is not buffered yet.
+    Nothing -> do
+      cursor <- lift (bufferValueStart cursor0)
+      maybe (takeDecoded cursor) takeRaw (peekRawScalar cursor)
+  where
+    takeRaw (RawString afterQuote, dec, txt) =
+      takeRawStringChunks early config afterQuote dec txt st
+    takeRaw (RawNumber atNumber, dec, txt) =
+      takeRawNumberChunks early config atNumber dec txt st
+    takeDecoded cursor = do
+      (Step event cursor') <- lift (pullOne early cursor)
+      let slowPath = do
+            st' <- emitChunk config event st
+            case matchingClose event of
+              Just closing -> takeContainerChunks early config closing cursor' st'
+              Nothing -> case structuralMismatch event of
+                Just err -> lift (leave early $ HQRunnerError err)
+                Nothing -> pure (RewriteResult st' cursor')
+      -- Wholesale containers bypass event decoding only when nothing is
+      -- buffered (buffered replay has no source text to collect) and the
+      -- output is compact (verbatim bytes are already canonical there;
+      -- pretty output must be generated).
+      case event of
+        JSONBeginArray -> case cursor' of
+          Cursor [] dec txt
+            | outputStyle config == Compact ->
+                takeRawContainerChunks early config JSONEndArray JSONBeginArray dec txt st
+          _ -> slowPath
+        JSONBeginObject -> case cursor' of
+          Cursor [] dec txt
+            | outputStyle config == Compact ->
+                takeRawContainerChunks early config JSONEndObject JSONBeginObject dec txt st
+          _ -> slowPath
         _ -> slowPath
-      JSONBeginObject -> case cursor' of
-        Cursor [] dec txt
-          | outputStyle config == Compact ->
-              takeRawContainerChunks early config JSONEndObject JSONBeginObject dec txt st
-        _ -> slowPath
-      _ -> slowPath
 
 -- | A peeked string or number value: payload after the quote / at the
 -- first digit, pending colon already skipped.
 data RawScalar = RawString Text | RawNumber Text
+
+-- | Read ahead until the pending input reaches the next value's first
+-- character. Without this, a chunk ending just before a value would
+-- send it down the decoding path, which normalizes its spelling.
+-- Only whitespace is dropped, so the decoder sees the same document.
+bufferValueStart :: Cursor -> IO Cursor
+bufferValueStart cursor@(Cursor [] decoder txt)
+  | valueStartMissing decoder = do
+      result <- S.next txt
+      case result of
+        Left () -> pure (Cursor [] decoder (pure ()))
+        Right (chunk, rest) -> do
+          let pending = T.dropWhileEnd isWhitespace (T.dropWhile isWhitespace (decoderInput decoder))
+          bufferValueStart (Cursor [] decoder {decoderInput = pending <> chunk} rest)
+  | otherwise = pure cursor
+bufferValueStart cursor = pure cursor
+
+-- | True when the pending input ends before the next value begins.
+valueStartMissing :: DecoderState -> Bool
+valueStartMissing decoder = case decoderPhase decoder of
+  DecoderPhaseValue -> T.null input
+  DecoderPhaseObjectColon -> case T.uncons input of
+    Nothing -> True
+    Just (':', rest) -> T.null (T.dropWhile isWhitespace rest)
+    _ -> False
+  _ -> False
+  where
+    input = T.dropWhile isWhitespace (decoderInput decoder)
 
 -- | Peek a string/number value; decline anything else (including
 -- buffered replay cursors) so existing paths report errors.
