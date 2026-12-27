@@ -66,7 +66,7 @@ evalRunnerAction ::
   IO (BSStream IO ())
 evalRunnerAction early (Runner runner) query config handle = runReaderT runner env
   where
-    env = RunnerEnv early query (streamHandle 1024 handle) config
+    env = RunnerEnv early query (streamHandle 32768 handle) config
 
 -- | Run a query to stdout; errors go to stderr with a failing exit.
 executeRunnerAction :: RunnerAction -> Query -> EncoderConfig -> Handle -> IO ()
@@ -83,15 +83,14 @@ executeRunnerAction runner query encConfig handle = do
     write = liftIO . LBS.hPut stdout
 
 -- | Read 'ByteString' chunks lazily from a handle.
--- The chunk size defaults to 1024 bytes, which is a reasonable trade‑off for
--- typical inputs (around 100 MiB). The function yields a stream of ByteString
--- chunks until EOF.
+-- Reads up to 32 KiB at a time.
+-- The function yields a stream of ByteString chunks until EOF.
 streamHandle :: Int -> Handle -> StreamIO ByteString ()
 streamHandle size handle = do
   chunk <- liftIO $ BS.hGetSome handle size
-  if BS.null chunk
-    then pure ()
-    else S.yield chunk >> streamHandle size handle
+  let chunkIsNotNull = not $ BS.null chunk
+  when chunkIsNotNull $ do
+    S.yield chunk >> streamHandle size handle
 
 -- | Run the JSON runner, producing a stream of encoded JSON documents.
 jsonRunner :: RunnerAction
