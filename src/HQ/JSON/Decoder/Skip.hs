@@ -560,36 +560,46 @@ collectNumber early body phase inp txt
           | otherwise ->
               leave early $ HQDecodeError $ InvalidNumber (T.concat (reverse (rawFrags body)))
         Right (chunk, rest) -> collectNumber early body phase chunk rest
-  | otherwise = loop body phase 0
+  | otherwise = loop body phase 0 inp
   where
-    len = T.length inp
-    loop b p pos
-      | pos >= len = collectNumber early (RawBody (inp : rawFrags b) (rawSize b + len)) p mempty txt
-      | acceptsDigitRun p = runDigits b p pos
-      | otherwise = stepChar b p pos
-    -- Digits self-loop in these phases: consume the maximal run with
-    -- one span, then dispatch once on the terminating character.
-    runDigits b' p' pos' =
-      let pos'' = pos' + T.length (T.takeWhile isDigit (T.drop pos' inp))
-       in if pos'' >= len
-            then collectNumber early (RawBody (inp : rawFrags b') (rawSize b' + len)) p' mempty txt
-            else stepChar b' p' pos''
-    stepChar b' p' pos' =
-      let c = T.index inp pos'
-          piece = T.take pos' inp
-          body' = RawBody (piece : rawFrags b') (rawSize b' + pos')
-       in case advanceNumber p' c of
-            NumberEnd
-              | isValidNumberFinal p' -> pure (Collected (SkipRest (T.drop pos' inp) txt) body')
-              | otherwise ->
-                  leave early
-                    $ HQDecodeError
-                    $ InvalidNumber (T.concat (reverse (rawFrags b') <> [piece]))
-            NumberError ->
-              leave early
-                $ HQDecodeError
-                $ InvalidNumber (T.concat (reverse (rawFrags b') <> [piece]) <> T.singleton c)
-            NumberStep p'' -> loop b' p'' (pos' + 1)
+    loop b p !pos remaining
+      | T.null remaining =
+          collectNumber
+            early
+            (RawBody (inp : rawFrags b) (rawSize b + pos))
+            p
+            mempty
+            txt
+      | acceptsDigitRun p =
+          let (ds, after) = T.span isDigit remaining
+              pos' = pos + T.length ds
+           in if T.null after
+                then
+                  collectNumber
+                    early
+                    (RawBody (inp : rawFrags b) (rawSize b + pos'))
+                    p
+                    mempty
+                    txt
+                else stepChar b p pos' after
+      | otherwise = stepChar b p pos remaining
+    stepChar b' p' !pos' remaining = case T.uncons remaining of
+      Nothing -> loop b' p' pos' remaining
+      Just (c, next) ->
+        let piece = T.take pos' inp
+            body' = RawBody (piece : rawFrags b') (rawSize b' + pos')
+         in case advanceNumber p' c of
+              NumberEnd
+                | isValidNumberFinal p' -> pure (Collected (SkipRest remaining txt) body')
+                | otherwise ->
+                    leave early
+                      $ HQDecodeError
+                      $ InvalidNumber (T.concat (reverse (rawFrags b') <> [piece]))
+              NumberError ->
+                leave early
+                  $ HQDecodeError
+                  $ InvalidNumber (T.concat (reverse (rawFrags b') <> [piece]) <> T.singleton c)
+              NumberStep p'' -> loop b' p'' (pos' + 1) next
 
 -- | Skip a string, capturing its raw bytes, quotes included. The
 -- opening quote seeds the body (oldest position); the closing quote

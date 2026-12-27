@@ -122,69 +122,69 @@ finishNumber ns =
 -- or input exhaustion.
 stepNumber :: DecoderState -> NumberState -> Either DecodeError DecoderResult
 stepNumber decoder ns0@(NumberState {..}) =
-  scan 0 numberCoeff numberExp numberFracDigits numberExpNeg numberPhase
+  scan 0 input numberCoeff numberExp numberFracDigits numberExpNeg numberPhase
   where
     input = decoderInput decoder
-    len = T.length input
     scan ::
       Int ->
+      Text ->
       Integer ->
       Integer ->
       Int ->
       Bool ->
       NumberPhase ->
       Either DecodeError DecoderResult
-    scan !pos !coeff !expP !nFrac !expNeg !phase
-      | pos >= len =
-          Right
-            $ NeedInput
+    scan !pos !remaining !coeff !expP !nFrac !expNeg !phase = case T.uncons remaining of
+      Nothing ->
+        Right
+          $ NeedInput
+            decoder
+              { decoderInput = mempty,
+                decoderPhase =
+                  DecoderPhaseNumber
+                    NumberState
+                      { numberNegative = numberNegative,
+                        numberCoeff = coeff,
+                        numberExp = expP,
+                        numberFracDigits = nFrac,
+                        numberExpNeg = expNeg,
+                        numberPhase = phase,
+                        numberFrags =
+                          if T.null input then numberFrags else input : numberFrags
+                      }
+              }
+      Just (c, next) ->
+        case advanceNumber phase c of
+          NumberEnd ->
+            finalizeNumber
               decoder
-                { decoderInput = mempty,
+                { decoderInput = remaining,
                   decoderPhase =
                     DecoderPhaseNumber
-                      NumberState
-                        { numberNegative = numberNegative,
-                          numberCoeff = coeff,
+                      (pushSlice ns0 input pos)
+                        { numberCoeff = coeff,
                           numberExp = expP,
                           numberFracDigits = nFrac,
                           numberExpNeg = expNeg,
-                          numberPhase = phase,
-                          numberFrags = if T.null input then numberFrags else input : numberFrags
+                          numberPhase = phase
                         }
                 }
-      | otherwise =
-          let c = T.index input pos
-           in case advanceNumber phase c of
-                NumberEnd ->
-                  finalizeNumber
-                    decoder
-                      { decoderInput = T.drop pos input,
-                        decoderPhase =
-                          DecoderPhaseNumber
-                            (pushSlice ns0 input pos)
-                              { numberCoeff = coeff,
-                                numberExp = expP,
-                                numberFracDigits = nFrac,
-                                numberExpNeg = expNeg,
-                                numberPhase = phase
-                              }
-                      }
-                NumberError ->
-                  Left (InvalidNumber (numberText ns0 input pos <> T.singleton c))
-                NumberStep phase' ->
-                  scan (pos + 1) coeff' expP' nFrac' expNeg' phase'
-                  where
-                    (coeff', expP', nFrac', expNeg')
-                      | isDigit c =
-                          let d = fromIntegral (digitToInt c) :: Integer
-                           in if isExpPhase phase
-                                then (coeff, expP * 10 + d, nFrac, expNeg)
-                                else
-                                  if phase == NumberDot || phase == NumberFraction
-                                    then (coeff * 10 + d, expP, nFrac + 1, expNeg)
-                                    else (coeff * 10 + d, expP, nFrac, expNeg)
-                      | c == '-' = (coeff, expP, nFrac, True)
-                      | otherwise = (coeff, expP, nFrac, expNeg)
+          NumberError ->
+            Left (InvalidNumber (numberText ns0 input pos <> T.singleton c))
+          NumberStep phase' ->
+            scan (pos + 1) next coeff' expP' nFrac' expNeg' phase'
+            where
+              (coeff', expP', nFrac', expNeg')
+                | isDigit c =
+                    let d = fromIntegral (digitToInt c) :: Integer
+                     in if isExpPhase phase
+                          then (coeff, expP * 10 + d, nFrac, expNeg)
+                          else
+                            if phase == NumberDot || phase == NumberFraction
+                              then (coeff * 10 + d, expP, nFrac + 1, expNeg)
+                              else (coeff * 10 + d, expP, nFrac, expNeg)
+                | c == '-' = (coeff, expP, nFrac, True)
+                | otherwise = (coeff, expP, nFrac, expNeg)
 
 -- | Record the consumed slice of the current chunk, so a later
 -- rejection ('finalizeNumber', 'finish') reports the full consumed
