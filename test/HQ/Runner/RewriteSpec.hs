@@ -462,6 +462,14 @@ chunkedRewriteSpec = describe "chunked input" $ do
         runRewriteDocumentsTest (\early -> runDelete early optic config) chunks
           `shouldReturn` Right expected
 
+  -- The gate only builds the members its optic can reach, which must
+  -- not change which of them it sees.
+  it "gates on the named member only, the last duplicate winning" $ do
+    Right optic <- pure (parseOptic "each . filter @age >= 21 . @n")
+    let doc = "[{\"x\":{\"age\":1},\"age\":30,\"n\":1},{\"age\":30,\"age\":1,\"n\":2},3]"
+    runRewriteDocumentsTest (\early -> runDelete early optic compactTestConfig) [doc]
+      `shouldReturn` Right "[{\"x\":{\"age\":1},\"age\":30},{\"age\":30,\"age\":1,\"n\":2},3]\n"
+
 overChunkCases :: [(Text, Transformation, Text)]
 overChunkCases =
   [ ("@users.each.@age", Add 1, "{\"users\":[{\"age\":1},{\"age\":2}]}"),

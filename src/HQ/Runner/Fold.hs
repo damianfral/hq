@@ -59,10 +59,52 @@ data GateResult = GateResult
 
 gateTake :: Early HQError -> Optic -> Transformation -> Cursor -> IO GateResult
 gateTake early o t cur = do
-  Materialized v ne@(firstEv :| _) afterValue <- materializeValue early cur
+  events :> afterValue <- S.toList (takeValue early cur)
+  ne@(firstEv :| _) <- case nonEmpty events of
+    Nothing -> leave early $ HQRunnerError EmptyValue
+    Just ne -> pure ne
+  -- Only build the part of the value that the gate can see.
+  v <- orLeave early $ first HQRunnerError $ eventsToValue (gateEvents o events)
   keep <- orLeave early (gateValue o t v)
   let Cursor buffered dec txt = afterValue
   pure (GateResult keep firstEv (Cursor (toList ne <> buffered) dec txt) afterValue)
+
+-- | Drop the object members that the gate's optic cannot reach. An
+-- optic starting with @\@name@ only ever looks inside that member, so
+-- building the others into a 'Value' is wasted work. Anything else
+-- keeps every event.
+gateEvents :: Optic -> [JSONEvent] -> [JSONEvent]
+gateEvents optic events = case (leadingField optic, events) of
+  (Just name, JSONBeginObject : members) -> JSONBeginObject : keep name members
+  _ -> events
+  where
+    leadingField = \case
+      Field name -> Just name
+      Compose left _ -> leadingField left
+      _ -> Nothing
+
+    keep name (JSONObjectKey key : rest)
+      | key == name = JSONObjectKey key : copyValue (0 :: Int) rest (keep name)
+      | otherwise = keep name (dropValue (0 :: Int) rest)
+    keep _ rest = rest
+
+    -- Both walk exactly one value, tracking container depth.
+    copyValue depth (event : rest) k =
+      let depth' = depth + nesting event
+       in event : if depth' == 0 then k rest else copyValue depth' rest k
+    copyValue _ [] _ = []
+
+    dropValue depth (event : rest) =
+      let depth' = depth + nesting event
+       in if depth' == 0 then rest else dropValue depth' rest
+    dropValue _ [] = []
+
+    nesting = \case
+      JSONBeginObject -> 1
+      JSONBeginArray -> 1
+      JSONEndObject -> -1
+      JSONEndArray -> -1
+      _ -> 0
 
 -- | Apply a transformation, mapping failures to 'HQError'.
 -- Shared by rewriting (@over@) replacements.
